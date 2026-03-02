@@ -3,7 +3,9 @@ import json
 import os
 import subprocess
 import sys
-from typing import Dict
+import time
+import requests
+from typing import Dict, List, Optional
 import click
 from rich.console import Console
 from rich.table import Table
@@ -13,63 +15,74 @@ from datetime import datetime
 
 console = Console()
 SAVE_FILE = "openskillquest.json"
+CACHE_FILE = "quests_cache.json"
+CACHE_TTL = 3600
+API_URL = "https://opendown.ai/api/top-skills"
 
-SKILLS = [
+FALLBACK_SKILLS = [
     {
         "name": "tavily-web-search",
         "desc": "AI-optimized web search",
-        "exp": 100,
-        "rarity": "Common",
+        "downloads": 71800,
+        "stars": 320,
         "install_cmd": "npx clawhub@latest install tavily-web-search",
+        "category": "Search",
     },
     {
         "name": "self-improving-agent",
         "desc": "Captures learnings for agent improvement",
-        "exp": 150,
-        "rarity": "Rare",
+        "downloads": 81100,
+        "stars": 958,
         "install_cmd": "npx clawhub@latest install self-improving-agent",
+        "category": "Productivity",
     },
     {
         "name": "github",
         "desc": "Interact with GitHub",
-        "exp": 80,
-        "rarity": "Common",
+        "downloads": 58800,
+        "stars": 198,
         "install_cmd": "npx clawhub@latest install github",
+        "category": "Developer",
     },
     {
-        "name": "brave-search",
-        "desc": "Web search via Brave API",
-        "exp": 90,
-        "rarity": "Common",
-        "install_cmd": "npx clawhub@latest install brave-search",
+        "name": "ontology",
+        "desc": "Typed knowledge graph for structured agent memory",
+        "downloads": 91200,
+        "stars": 224,
+        "install_cmd": "npx clawhub@latest install ontology",
+        "category": "AI/ML",
     },
     {
-        "name": "code-interpreter",
-        "desc": "Execute and analyze Python code",
-        "exp": 200,
-        "rarity": "Epic",
-        "install_cmd": "npx clawhub@latest install code-interpreter",
+        "name": "gog",
+        "desc": "Google Workspace CLI for Gmail, Calendar, Drive",
+        "downloads": 75500,
+        "stars": 593,
+        "install_cmd": "npx clawhub@latest install gog",
+        "category": "Productivity",
     },
     {
-        "name": "memory-vectorstore",
-        "desc": "Persistent vector memory for agents",
-        "exp": 180,
-        "rarity": "Rare",
-        "install_cmd": "npx clawhub@latest install memory-vectorstore",
+        "name": "find-skills",
+        "desc": "Discover and install agent skills",
+        "downloads": 66600,
+        "stars": 283,
+        "install_cmd": "npx clawhub@latest install find-skills",
+        "category": "Developer",
     },
     {
-        "name": "slack-notify",
-        "desc": "Send notifications to Slack",
-        "exp": 70,
-        "rarity": "Common",
-        "install_cmd": "npx clawhub@latest install slack-notify",
+        "name": "summarize",
+        "desc": "Summarize URLs or files",
+        "downloads": 62800,
+        "stars": 295,
+        "install_cmd": "npx clawhub@latest install summarize",
+        "category": "Utility",
     },
     {
-        "name": "git-assistant",
-        "desc": "AI-powered git operations",
-        "exp": 120,
-        "rarity": "Uncommon",
-        "install_cmd": "npx clawhub@latest install git-assistant",
+        "name": "agent-browser",
+        "desc": "Headless browser automation CLI",
+        "downloads": 58600,
+        "stars": 304,
+        "install_cmd": "npx clawhub@latest install agent-browser",
+        "category": "Automation",
     },
 ]
 
@@ -80,6 +93,23 @@ RARITY_COLORS = {
     "Epic": "magenta",
     "Legendary": "yellow",
 }
+
+
+def calc_exp(downloads: int, stars: int) -> int:
+    return max(10, downloads // 1000 + stars // 100)
+
+
+def calc_rarity(downloads: int, stars: int) -> str:
+    score = downloads // 1000 + stars // 50
+    if score >= 500:
+        return "Legendary"
+    elif score >= 200:
+        return "Epic"
+    elif score >= 100:
+        return "Rare"
+    elif score >= 50:
+        return "Uncommon"
+    return "Common"
 
 
 def load_save():
@@ -121,8 +151,52 @@ def add_exp(save, exp):
         )
 
 
-def get_skill_by_name(name: str):
-    for skill in SKILLS:
+def get_cache():
+    if os.path.exists(CACHE_FILE):
+        try:
+            with open(CACHE_FILE) as f:
+                data = json.load(f)
+            if time.time() - data.get("timestamp", 0) < CACHE_TTL:
+                return data.get("skills", [])
+        except:
+            pass
+    return None
+
+
+def save_cache(skills):
+    with open(CACHE_FILE, "w") as f:
+        json.dump({"timestamp": time.time(), "skills": skills}, f, indent=2)
+
+
+def fetch_skills() -> List[Dict]:
+    cache = get_cache()
+    if cache:
+        return cache
+
+    try:
+        console.print("[dim]Fetching latest skills from opendown.ai...[/dim]")
+        resp = requests.get(API_URL, timeout=10)
+        resp.raise_for_status()
+        skills = resp.json()
+        skills = [
+            s
+            for s in skills
+            if s.get("slug") and not s.get("slug", "").startswith("__")
+        ]
+        save_cache(skills)
+        console.print(f"[green]✓ Loaded {len(skills)} skills from API[/green]")
+        return skills
+    except Exception as e:
+        console.print(f"[yellow]⚠ API fetch failed: {e}[/yellow]")
+        console.print("[yellow]Using cached/fallback data[/yellow]")
+        return FALLBACK_SKILLS
+
+
+def get_skill_by_name(name: str, skills: List[Dict]) -> Optional[Dict]:
+    for skill in skills:
+        if skill.get("name") == name or skill.get("slug") == name:
+            return skill
+    for skill in FALLBACK_SKILLS:
         if skill["name"] == name:
             return skill
     return None
@@ -137,6 +211,7 @@ def cli():
 def status():
     save = load_save()
     save = check_daily(save)
+    skills = fetch_skills()
 
     level = save["level"]
     exp = save["exp"]
@@ -161,10 +236,11 @@ def status():
 
         total_build_exp = 0
         for skill_name in installed:
-            skill = get_skill_by_name(skill_name)
+            skill = get_skill_by_name(skill_name, skills)
             if skill:
-                table.add_row(skill_name, str(skill["exp"]))
-                total_build_exp += skill["exp"]
+                exp_val = calc_exp(skill.get("downloads", 0), skill.get("stars", 0))
+                table.add_row(skill_name, str(exp_val))
+                total_build_exp += exp_val
 
         console.print(table)
         console.print(f"\n[bold]Total Build EXP: {total_build_exp}[/bold]")
@@ -172,24 +248,34 @@ def status():
 
 @cli.command()
 def quests():
+    skills = fetch_skills()
     save = load_save()
     installed = save.get("installed", [])
 
-    table = Table(title="Available Quests", show_header=True)
+    table = Table(title="Available Quests (from opendown.ai)", show_header=True)
     table.add_column("Skill", style="cyan")
     table.add_column("Description", style="white")
     table.add_column("EXP", style="green")
     table.add_column("Rarity", style="yellow")
     table.add_column("Status", style="magenta")
 
-    for skill in SKILLS:
-        status = "✅ Installed" if skill["name"] in installed else "📜 Available"
-        rarity_color = RARITY_COLORS.get(skill["rarity"], "white")
+    for skill in skills:
+        status = (
+            "✅ Installed"
+            if skill.get("name") in installed or skill.get("slug") in installed
+            else "📜 Available"
+        )
+        downloads = skill.get("downloads", 0)
+        stars = skill.get("stars", 0)
+        exp_val = calc_exp(downloads, stars)
+        rarity = calc_rarity(downloads, stars)
+        rarity_color = RARITY_COLORS.get(rarity, "white")
+
         table.add_row(
-            skill["name"],
-            skill["desc"],
-            str(skill["exp"]),
-            f"[{rarity_color}]{skill['rarity']}[/{rarity_color}]",
+            skill.get("name") or skill.get("slug", "unknown"),
+            skill.get("desc", "")[:40],
+            str(exp_val),
+            f"[{rarity_color}]{rarity}[/{rarity_color}]",
             status,
         )
 
@@ -199,55 +285,65 @@ def quests():
 @cli.command()
 @click.argument("name")
 def quest(name):
+    skills = fetch_skills()
     save = load_save()
     save = check_daily(save)
     installed = save.get("installed", [])
 
-    skill = get_skill_by_name(name)
+    skill = get_skill_by_name(name, skills)
     if not skill:
         console.print(f"[red]Skill '{name}' not found![/red]")
         console.print("[yellow]Available skills:[/yellow]")
-        for s in SKILLS:
-            console.print(f"  - {s['name']}")
+        for s in skills[:10]:
+            console.print(f"  - {s.get('name') or s.get('slug')}")
         return
 
-    if skill["name"] in installed:
-        console.print(f"[yellow]You already have {name} installed![/yellow]")
+    skill_name = skill.get("name") or skill.get("slug")
+    if skill_name in installed:
+        console.print(f"[yellow]You already have {skill_name} installed![/yellow]")
         return
 
-    console.print(f"\n[bold]Quest: Install {skill['name']}[/bold]")
-    console.print(f"Description: {skill['desc']}")
+    downloads = skill.get("downloads", 0)
+    stars = skill.get("stars", 0)
+    exp_val = calc_exp(downloads, stars)
+    rarity = calc_rarity(downloads, stars)
+    install_cmd = skill.get("install_cmd", f"npx clawhub@latest install {skill_name}")
+    desc = skill.get("desc", "")
+
+    console.print(f"\n[bold]Quest: Install {skill_name}[/bold]")
+    console.print(f"Description: {desc}")
     console.print(
-        f"Rarity: [{RARITY_COLORS.get(skill['rarity'], 'white')}]{skill['rarity']}[/{RARITY_COLORS.get(skill['rarity'], 'white')}]"
+        f"Rarity: [{RARITY_COLORS.get(rarity, 'white')}]{rarity}[/{RARITY_COLORS.get(rarity, 'white')}]"
     )
-    console.print(f"EXP Reward: {skill['exp']}")
+    console.print(f"Downloads: {downloads:,} | Stars: {stars}")
+    console.print(f"EXP Reward: {exp_val}")
 
     if not Confirm.ask("\n🚀 Accept this quest and install?"):
         console.print("[yellow]Quest cancelled.[/yellow]")
         return
 
-    console.print(f"\n[cyan]Running: {skill['install_cmd']}[/cyan]\n")
+    console.print(f"\n[cyan]Running: {install_cmd}[/cyan]\n")
 
     try:
         result = subprocess.run(
-            skill["install_cmd"].split(), capture_output=True, text=True, timeout=120
+            install_cmd.split(), capture_output=True, text=True, timeout=120
         )
 
         if result.returncode == 0:
-            installed.append(skill["name"])
+            installed.append(skill_name)
             save["installed"] = installed
 
             daily_limit = 3
             if save["daily_quests"] < daily_limit:
                 save["daily_quests"] += 1
                 daily_bonus = 20
-                add_exp(save, skill["exp"] + daily_bonus)
+                add_exp(save, exp_val + daily_bonus)
                 console.print(
-                    f"\n[green]✅ Installed! +{skill['exp']} EXP (+{daily_bonus} daily bonus)[/green]"
+                    f"\n[green]✅ Installed! +{exp_val} EXP (+{daily_bonus} daily bonus)[/green]"
                 )
             else:
-                add_exp(save, skill["exp"])
-                console.print(f"\n[green]✅ Installed! +{skill['exp']} EXP[/green]")
+                add_exp(save, exp_val)
+                console.print(f"\n[green]✅ Installed! +{exp_val} EXP[/green]")
 
             save_game(save)
             console.print(f"\n[bold cyan]🎉 Quest Complete![/bold cyan]")
@@ -261,8 +357,20 @@ def quest(name):
 
 
 @cli.command()
+def refresh():
+    if os.path.exists(CACHE_FILE):
+        os.remove(CACHE_FILE)
+    console.print(
+        "[green]Cache cleared. Next quests command will fetch fresh data.[/green]"
+    )
+    skills = fetch_skills()
+    console.print(f"[green]Loaded {len(skills)} skills from API[/green]")
+
+
+@cli.command()
 def share():
     save = load_save()
+    skills = fetch_skills()
     installed = save.get("installed", [])
 
     if not installed:
